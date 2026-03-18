@@ -18,31 +18,31 @@ end
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                            bean                                  │
-│                                                                  │
-│  Inputs                                 Outputs                  │
-│  ──────                                 ───────                  │
-│  (id, category,      ┌──────────────┐                            │
-│   amount, ts) ──────►│   Ledger     │───► balance, stats, history│
-│                       └──────────────┘                            │
-│                                                                  │
-│  (id, amount,        ┌──────────────┐───► InvoicePaid             │
-│   purpose) ─────────►│   Invoice    │───► InvoiceExpired          │
-│                       └──────────────┘                            │
-│                                                                  │
-│  (id, amount,        ┌──────────────┐───► PayoutSucceeded         │
-│   purpose) ─────────►│   Payout     │───► PayoutFailed            │
-│                       └──────────────┘───► PayoutCredited         │
-│                                                                  │
-│  (id, account_id,    ┌──────────────┐───► WithdrawalSucceeded     │
-│   amount) ──────────►│  Withdrawal  │───► WithdrawalRefunded      │
-│                       └──────────────┘                            │
-│                                                                  │
-│  (seconds_since_     ┌──────────────┐───► :enter_preparation      │
-│   midnight) ────────►│  Settlement  │───► :begin_settlement       │
-│                       └──────────────┘───► :resume_trading        │
-│                                                                  │
-│  (Stateless - app manages GenServers/persistence/PubSub)         │
+│                            bean                                 │
+│                                                                 │
+│  Inputs                                 Outputs                 │
+│  ──────                                 ───────                 │
+│  (id, category,      ┌──────────────┐                           │
+│   amount, ts) ──────►│   Ledger     │───► balance,stats,history │
+│                      └──────────────┘                           │
+│                                                                 │
+│  (id, amount,        ┌──────────────┐───► InvoicePaid           │
+│   purpose) ─────────►│   Invoice    │───► InvoiceExpired        │
+│                      └──────────────┘                           │
+│                                                                 │
+│  (id, amount,        ┌──────────────┐───► PayoutSucceeded       │
+│   purpose) ─────────►│   Payout     │───► PayoutFailed          │
+│                      └──────────────┘───► PayoutCredited        │
+│                                                                 │
+│  (id, account_id,    ┌──────────────┐───► WithdrawalSucceeded   │
+│   amount) ──────────►│  Withdrawal  │───► WithdrawalRefunded    │
+│                      └──────────────┘                           │
+│                                                                 │
+│  (seconds_since_     ┌──────────────┐───► :enter_preparation    │
+│   midnight) ────────►│  Settlement  │───► :begin_settlement     │
+│                      └──────────────┘───► :resume_trading       │
+│                                                                 │
+│  (Stateless - app manages GenServers/persistence/PubSub)        │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
