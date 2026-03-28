@@ -24,11 +24,18 @@ defmodule Bean.PayoutTest do
       assert payout.amount == 10_000
       assert payout.max_fee == 100
       assert payout.purpose == :profit_withdrawal
+      assert payout.attempts == 0
+      assert payout.max_attempts == 3
     end
 
     test "accepts custom max_fee" do
       payout = new_payout(%{max_fee: 50})
       assert payout.max_fee == 50
+    end
+
+    test "accepts custom max_attempts" do
+      payout = new_payout(%{max_attempts: 5})
+      assert payout.max_attempts == 5
     end
 
     test "accepts optional fields" do
@@ -47,12 +54,23 @@ defmodule Bean.PayoutTest do
       assert {:error, :invalid_amount} =
                Payout.new(%{id: "x", amount: 0, purpose: :refund, initiated_at: @now})
     end
+
+    test "rejects amount exceeding maximum" do
+      assert {:error, :amount_exceeds_maximum} =
+               Payout.new(%{
+                 id: "x",
+                 amount: 2_100_000_000_000_001,
+                 purpose: :refund,
+                 initiated_at: @now
+               })
+    end
   end
 
   describe "mark_in_flight/1" do
     test "from pending" do
       {:ok, in_flight} = Payout.mark_in_flight(new_payout())
       assert in_flight.state == :in_flight
+      assert in_flight.attempts == 1
     end
 
     test "from failed (retry)" do
@@ -62,6 +80,8 @@ defmodule Bean.PayoutTest do
 
       assert retried.state == :in_flight
       assert retried.failure_reason == nil
+      assert retried.completed_at == nil
+      assert retried.attempts == 2
     end
 
     test "rejects from succeeded" do
@@ -70,6 +90,14 @@ defmodule Bean.PayoutTest do
 
       assert {:error, {:invalid_transition, :succeeded, :in_flight}} =
                Payout.mark_in_flight(succeeded)
+    end
+
+    test "rejects retry when max attempts exceeded" do
+      payout = new_payout(%{max_attempts: 1})
+      {:ok, in_flight} = Payout.mark_in_flight(payout)
+      {:ok, failed} = Payout.mark_failed(in_flight, "err", @later)
+
+      assert {:error, :max_attempts_exceeded} = Payout.mark_in_flight(failed)
     end
   end
 
@@ -86,6 +114,13 @@ defmodule Bean.PayoutTest do
     test "rejects from pending" do
       assert {:error, {:invalid_transition, :pending, :succeeded}} =
                Payout.mark_succeeded(new_payout(), 0, @later)
+    end
+
+    test "rejects fee exceeding max_fee" do
+      {:ok, in_flight} = Payout.mark_in_flight(new_payout())
+
+      assert {:error, :fee_exceeds_maximum} =
+               Payout.mark_succeeded(in_flight, 101, @later)
     end
   end
 
@@ -123,10 +158,17 @@ defmodule Bean.PayoutTest do
   end
 
   describe "retriable?/1" do
-    test "true for failed" do
+    test "true for failed under max attempts" do
       {:ok, in_flight} = Payout.mark_in_flight(new_payout())
       {:ok, failed} = Payout.mark_failed(in_flight, "err", @later)
       assert Payout.retriable?(failed)
+    end
+
+    test "false for failed at max attempts" do
+      payout = new_payout(%{max_attempts: 1})
+      {:ok, in_flight} = Payout.mark_in_flight(payout)
+      {:ok, failed} = Payout.mark_failed(in_flight, "err", @later)
+      refute Payout.retriable?(failed)
     end
 
     test "false for other states" do

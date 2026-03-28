@@ -11,6 +11,9 @@ defmodule Bean.Invoice do
                ↘ :expired
   """
 
+  # 21M BTC in sats
+  @max_amount 2_100_000_000_000_000
+
   @enforce_keys [:id, :amount, :state, :purpose, :expires_at, :created_at]
   defstruct [
     :id,
@@ -92,8 +95,15 @@ defmodule Bean.Invoice do
     {:error, {:invalid_transition, state, :expired}}
   end
 
-  @doc "Whether the invoice has passed its expiry time."
+  @doc """
+  Whether the invoice has passed its expiry time.
+
+  Returns `false` for terminal states (`:paid`, `:expired`).
+  Only checks time for `:pending` invoices.
+  """
   @spec expired?(t(), DateTime.t()) :: boolean()
+  def expired?(%__MODULE__{state: state}, _now) when state in [:paid, :expired], do: false
+
   def expired?(%__MODULE__{expires_at: expires_at}, now) do
     DateTime.compare(now, expires_at) == :gt
   end
@@ -115,6 +125,11 @@ defmodule Bean.Invoice do
     if missing, do: {:error, :"#{missing}_required"}, else: :ok
   end
 
-  defp validate_amount(amount) when is_integer(amount) and amount > 0, do: :ok
+  defp validate_amount(amount) when is_integer(amount) and amount > 0 and amount <= @max_amount,
+    do: :ok
+
+  defp validate_amount(amount) when is_integer(amount) and amount > @max_amount,
+    do: {:error, :amount_exceeds_maximum}
+
   defp validate_amount(_), do: {:error, :invalid_amount}
 end

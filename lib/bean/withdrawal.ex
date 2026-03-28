@@ -12,6 +12,9 @@ defmodule Bean.Withdrawal do
                            ↘ :refunded
   """
 
+  # 21M BTC in sats
+  @max_amount 2_100_000_000_000_000
+
   @enforce_keys [:id, :account_id, :amount, :state, :created_at]
   defstruct [
     :id,
@@ -75,10 +78,22 @@ defmodule Bean.Withdrawal do
     end
   end
 
-  @doc "Transitions to `:sending` and increments attempt counter."
-  @spec mark_sending(t()) :: {:ok, t()} | {:error, {:invalid_transition, state(), :sending}}
-  def mark_sending(%__MODULE__{state: state} = w) when state in [:pending, :failed] do
+  @doc """
+  Transitions to `:sending` and increments attempt counter.
+
+  When retrying from `:failed`, rejects if `attempts >= max_attempts`.
+  """
+  @spec mark_sending(t()) :: {:ok, t()} | {:error, term()}
+  def mark_sending(%__MODULE__{state: :pending} = w) do
     {:ok, %{w | state: :sending, attempts: w.attempts + 1}}
+  end
+
+  def mark_sending(%__MODULE__{state: :failed} = w) do
+    if w.attempts >= w.max_attempts do
+      {:error, :max_attempts_exceeded}
+    else
+      {:ok, %{w | state: :sending, attempts: w.attempts + 1}}
+    end
   end
 
   def mark_sending(%__MODULE__{state: state}) do
@@ -139,6 +154,11 @@ defmodule Bean.Withdrawal do
     if missing, do: {:error, :"#{missing}_required"}, else: :ok
   end
 
-  defp validate_amount(amount) when is_integer(amount) and amount > 0, do: :ok
+  defp validate_amount(amount) when is_integer(amount) and amount > 0 and amount <= @max_amount,
+    do: :ok
+
+  defp validate_amount(amount) when is_integer(amount) and amount > @max_amount,
+    do: {:error, :amount_exceeds_maximum}
+
   defp validate_amount(_), do: {:error, :invalid_amount}
 end

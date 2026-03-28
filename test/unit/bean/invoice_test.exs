@@ -69,6 +69,17 @@ defmodule Bean.InvoiceTest do
       assert {:error, :purpose_required} =
                Invoice.new(%{id: "x", amount: 1000, expires_at: @expires, created_at: @now})
     end
+
+    test "rejects amount exceeding maximum" do
+      assert {:error, :amount_exceeds_maximum} =
+               Invoice.new(%{
+                 id: "x",
+                 amount: 2_100_000_000_000_001,
+                 purpose: :deposit,
+                 expires_at: @expires,
+                 created_at: @now
+               })
+    end
   end
 
   describe "mark_paid/2" do
@@ -122,6 +133,20 @@ defmodule Bean.InvoiceTest do
       invoice = new_invoice()
       after_expiry = ~U[2025-01-15 14:00:00Z]
       assert Invoice.expired?(invoice, after_expiry)
+    end
+
+    test "returns false for paid invoices" do
+      invoice = new_invoice()
+      {:ok, paid} = Invoice.mark_paid(invoice, @now)
+      after_expiry = ~U[2025-01-15 14:00:00Z]
+      refute Invoice.expired?(paid, after_expiry)
+    end
+
+    test "returns false for expired invoices" do
+      invoice = new_invoice()
+      {:ok, expired} = Invoice.expire(invoice)
+      after_expiry = ~U[2025-01-15 14:00:00Z]
+      refute Invoice.expired?(expired, after_expiry)
     end
   end
 

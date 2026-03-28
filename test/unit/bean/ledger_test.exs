@@ -18,7 +18,7 @@ defmodule Bean.LedgerTest do
 
   describe "record_revenue/6" do
     test "increases balance" do
-      ledger =
+      {:ok, ledger} =
         Ledger.new()
         |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now)
 
@@ -29,10 +29,11 @@ defmodule Bean.LedgerTest do
     end
 
     test "accumulates across categories" do
-      ledger =
+      {:ok, ledger} =
         Ledger.new()
         |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now)
-        |> Ledger.record_revenue("e2", :liquidation_fee, 500, @later)
+
+      {:ok, ledger} = Ledger.record_revenue(ledger, "e2", :liquidation_fee, 500, @later)
 
       assert Ledger.balance(ledger) == 1_500
       assert Ledger.total_revenue(ledger) == 1_500
@@ -41,7 +42,7 @@ defmodule Bean.LedgerTest do
     end
 
     test "stores entry with metadata" do
-      ledger =
+      {:ok, ledger} =
         Ledger.new()
         |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now,
           reference_id: "trade_1",
@@ -65,11 +66,23 @@ defmodule Bean.LedgerTest do
       ledger = Ledger.new()
       assert Ledger.total_revenue(ledger, :nonexistent) == 0
     end
+
+    test "rejects duplicate entry ID" do
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 1_000, @now)
+
+      assert {:error, :duplicate_entry_id} =
+               Ledger.record_revenue(ledger, "e1", :trading_fee, 500, @later)
+    end
+
+    test "rejects amount exceeding maximum" do
+      assert {:error, :amount_exceeds_maximum} =
+               Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 2_100_000_000_000_001, @now)
+    end
   end
 
   describe "record_expense/6" do
     test "decreases balance" do
-      ledger = Ledger.new() |> Ledger.record_revenue("e1", :trading_fee, 5_000, @now)
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 5_000, @now)
       {:ok, ledger} = Ledger.record_expense(ledger, "e2", :operator_withdrawal, 2_000, @later)
 
       assert Ledger.balance(ledger) == 3_000
@@ -78,27 +91,44 @@ defmodule Bean.LedgerTest do
     end
 
     test "rejects insufficient balance" do
-      ledger = Ledger.new() |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now)
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 1_000, @now)
 
       assert {:error, :insufficient_balance} =
                Ledger.record_expense(ledger, "e2", :operator_withdrawal, 2_000, @later)
     end
 
     test "allows exact balance withdrawal" do
-      ledger = Ledger.new() |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now)
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 1_000, @now)
       {:ok, ledger} = Ledger.record_expense(ledger, "e2", :operator_withdrawal, 1_000, @later)
 
       assert Ledger.balance(ledger) == 0
+    end
+
+    test "rejects duplicate entry ID" do
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 5_000, @now)
+
+      assert {:error, :duplicate_entry_id} =
+               Ledger.record_expense(ledger, "e1", :operator_withdrawal, 1_000, @later)
+    end
+
+    test "rejects amount exceeding maximum" do
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 5_000, @now)
+
+      assert {:error, :amount_exceeds_maximum} =
+               Ledger.record_expense(
+                 ledger,
+                 "e2",
+                 :operator_withdrawal,
+                 2_100_000_000_000_001,
+                 @later
+               )
     end
   end
 
   describe "stats/1" do
     test "returns summary" do
-      ledger =
-        Ledger.new()
-        |> Ledger.record_revenue("e1", :trading_fee, 5_000, @now)
-        |> Ledger.record_revenue("e2", :liquidation_fee, 1_000, @now)
-
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 5_000, @now)
+      {:ok, ledger} = Ledger.record_revenue(ledger, "e2", :liquidation_fee, 1_000, @now)
       {:ok, ledger} = Ledger.record_expense(ledger, "e3", :operator_withdrawal, 2_000, @later)
       stats = Ledger.stats(ledger)
 
@@ -113,10 +143,8 @@ defmodule Bean.LedgerTest do
 
   describe "history/3" do
     test "returns entries most recent first" do
-      ledger =
-        Ledger.new()
-        |> Ledger.record_revenue("e1", :trading_fee, 1_000, @now)
-        |> Ledger.record_revenue("e2", :trading_fee, 2_000, @later)
+      {:ok, ledger} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 1_000, @now)
+      {:ok, ledger} = Ledger.record_revenue(ledger, "e2", :trading_fee, 2_000, @later)
 
       entries = Ledger.history(ledger)
       assert length(entries) == 2
@@ -124,9 +152,12 @@ defmodule Bean.LedgerTest do
     end
 
     test "supports limit and offset" do
-      ledger =
-        Enum.reduce(1..5, Ledger.new(), fn i, acc ->
-          Ledger.record_revenue(acc, "e#{i}", :trading_fee, 1_000, @now)
+      {:ok, ledger} =
+        Enum.reduce_while(1..5, {:ok, Ledger.new()}, fn i, {:ok, acc} ->
+          case Ledger.record_revenue(acc, "e#{i}", :trading_fee, 1_000, @now) do
+            {:ok, _ledger} = result -> {:cont, result}
+            error -> {:halt, error}
+          end
         end)
 
       assert length(Ledger.history(ledger, 2, 0)) == 2
@@ -137,16 +168,14 @@ defmodule Bean.LedgerTest do
 
   describe "rebuild/1" do
     test "reconstructs ledger from entries" do
-      original =
-        Ledger.new()
-        |> Ledger.record_revenue("e1", :trading_fee, 5_000, @now)
-        |> Ledger.record_revenue("e2", :liquidation_fee, 1_000, @later)
+      {:ok, original} = Ledger.record_revenue(Ledger.new(), "e1", :trading_fee, 5_000, @now)
+      {:ok, original} = Ledger.record_revenue(original, "e2", :liquidation_fee, 1_000, @later)
 
       {:ok, original} =
         Ledger.record_expense(original, "e3", :operator_withdrawal, 2_000, @later)
 
       entries = original.entries |> Enum.reverse()
-      rebuilt = Ledger.rebuild(entries)
+      {:ok, rebuilt} = Ledger.rebuild(entries)
 
       assert Ledger.balance(rebuilt) == Ledger.balance(original)
       assert Ledger.total_revenue(rebuilt) == Ledger.total_revenue(original)
@@ -155,8 +184,61 @@ defmodule Bean.LedgerTest do
     end
 
     test "rebuilds empty list" do
-      ledger = Ledger.rebuild([])
+      {:ok, ledger} = Ledger.rebuild([])
       assert Ledger.balance(ledger) == 0
+    end
+
+    test "rejects negative balance during rebuild" do
+      entries = [
+        %{
+          id: "e1",
+          type: :expense,
+          category: :withdrawal,
+          amount: 1_000,
+          balance_after: -1_000,
+          timestamp: @now
+        }
+      ]
+
+      assert {:error, :negative_balance_during_rebuild} = Ledger.rebuild(entries)
+    end
+
+    test "rejects balance_after mismatch" do
+      entries = [
+        %{
+          id: "e1",
+          type: :revenue,
+          category: :trading_fee,
+          amount: 1_000,
+          balance_after: 9_999,
+          timestamp: @now
+        }
+      ]
+
+      assert {:error, :balance_after_mismatch} = Ledger.rebuild(entries)
+    end
+
+    test "rejects duplicate entry IDs" do
+      entries = [
+        %{
+          id: "e1",
+          type: :revenue,
+          category: :trading_fee,
+          amount: 1_000,
+          balance_after: 1_000,
+          timestamp: @now
+        },
+        %{
+          id: "e1",
+          type: :revenue,
+          category: :trading_fee,
+          amount: 500,
+          balance_after: 1_500,
+          timestamp: @later
+        }
+      ]
+
+      assert {:error, :duplicate_entry_id} = Ledger.rebuild(entries)
     end
   end
 end

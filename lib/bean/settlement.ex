@@ -33,7 +33,7 @@ defmodule Bean.Settlement do
   # 23:55:00
   @prep_time 23 * 3_600 + 55 * 60
   # 00:05:00
-  @trading_resumes_time 5 * 60
+  @post_settlement_start 5 * 60
 
   @doc """
   Creates a new settlement state.
@@ -54,10 +54,17 @@ defmodule Bean.Settlement do
   - `:no_change` — no transition needed
   - `:enter_preparation` — should block new positions
   - `:begin_settlement` — should start settlement process
+  - `:settlement_overdue` — settling has gone past the settlement window;
+    caller should invoke `mark_post_settlement/2` with results
   - `:resume_trading` — post-settlement complete, resume normal ops
   """
   @spec transition(t(), non_neg_integer()) ::
-          {t(), :no_change | :enter_preparation | :begin_settlement | :resume_trading}
+          {t(),
+           :no_change
+           | :enter_preparation
+           | :begin_settlement
+           | :settlement_overdue
+           | :resume_trading}
   def transition(%__MODULE__{} = state, seconds_since_midnight) do
     case {state.settlement_state, seconds_since_midnight} do
       {:normal, s} when s >= @prep_time ->
@@ -66,7 +73,10 @@ defmodule Bean.Settlement do
       {:preparation, s} when s < @prep_time ->
         {%{state | settlement_state: :settling}, :begin_settlement}
 
-      {:post_settlement, s} when s >= @trading_resumes_time ->
+      {:settling, s} when s >= @post_settlement_start and s < @prep_time ->
+        {state, :settlement_overdue}
+
+      {:post_settlement, s} when s >= @post_settlement_start and s < @prep_time ->
         {%{state | settlement_state: :normal}, :resume_trading}
 
       _ ->
@@ -74,27 +84,52 @@ defmodule Bean.Settlement do
     end
   end
 
-  @doc "Marks the settlement as actively settling."
-  @spec mark_settling(t()) :: t()
-  def mark_settling(%__MODULE__{} = state) do
-    %{state | settlement_state: :settling}
+  @doc """
+  Marks the settlement as actively settling.
+
+  Only valid from `:preparation` state.
+  """
+  @spec mark_settling(t()) :: {:ok, t()} | {:error, term()}
+  def mark_settling(%__MODULE__{settlement_state: :preparation} = state) do
+    {:ok, %{state | settlement_state: :settling}}
   end
 
-  @doc "Marks the settlement as post-settlement with stats."
-  @spec mark_post_settlement(t(), map()) :: t()
-  def mark_post_settlement(%__MODULE__{} = state, stats) do
-    %{state | settlement_state: :post_settlement, stats: stats}
+  def mark_settling(%__MODULE__{settlement_state: current}) do
+    {:error, {:invalid_transition, current, :settling}}
   end
 
-  @doc "Returns to normal state with next settlement time."
-  @spec mark_normal(t(), DateTime.t()) :: t()
-  def mark_normal(%__MODULE__{} = state, next_settlement) do
-    %{
-      state
-      | settlement_state: :normal,
-        last_settlement: state.next_settlement,
-        next_settlement: next_settlement
-    }
+  @doc """
+  Marks the settlement as post-settlement with stats.
+
+  Only valid from `:settling` state.
+  """
+  @spec mark_post_settlement(t(), map()) :: {:ok, t()} | {:error, term()}
+  def mark_post_settlement(%__MODULE__{settlement_state: :settling} = state, stats) do
+    {:ok, %{state | settlement_state: :post_settlement, stats: stats}}
+  end
+
+  def mark_post_settlement(%__MODULE__{settlement_state: current}, _stats) do
+    {:error, {:invalid_transition, current, :post_settlement}}
+  end
+
+  @doc """
+  Returns to normal state with next settlement time.
+
+  Only valid from `:post_settlement` state.
+  """
+  @spec mark_normal(t(), DateTime.t()) :: {:ok, t()} | {:error, term()}
+  def mark_normal(%__MODULE__{settlement_state: :post_settlement} = state, next_settlement) do
+    {:ok,
+     %{
+       state
+       | settlement_state: :normal,
+         last_settlement: state.next_settlement,
+         next_settlement: next_settlement
+     }}
+  end
+
+  def mark_normal(%__MODULE__{settlement_state: current}, _next_settlement) do
+    {:error, {:invalid_transition, current, :normal}}
   end
 
   @doc "Whether trading is allowed in the current state."
@@ -104,9 +139,14 @@ defmodule Bean.Settlement do
 
   def trading_allowed?(%__MODULE__{}), do: false
 
-  @doc "Converts a DateTime to seconds since midnight."
+  @doc """
+  Converts a DateTime to seconds since midnight.
+
+  Note: this function expects UTC DateTimes. Non-UTC DateTimes will produce
+  incorrect results for settlement window calculations.
+  """
   @spec seconds_since_midnight(DateTime.t()) :: non_neg_integer()
-  def seconds_since_midnight(%DateTime{} = dt) do
+  def seconds_since_midnight(%DateTime{utc_offset: 0} = dt) do
     time = DateTime.to_time(dt)
     time.hour * 3_600 + time.minute * 60 + time.second
   end

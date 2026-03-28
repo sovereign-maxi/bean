@@ -11,6 +11,9 @@ defmodule Bean.Payout do
                             ↘ :failed → :credited
   """
 
+  # 21M BTC in sats
+  @max_amount 2_100_000_000_000_000
+
   @enforce_keys [:id, :amount, :max_fee, :state, :purpose, :initiated_at]
   defstruct [
     :id,
@@ -24,6 +27,8 @@ defmodule Bean.Payout do
     :failure_reason,
     :initiated_at,
     :completed_at,
+    attempts: 0,
+    max_attempts: 3,
     metadata: %{}
   ]
 
@@ -41,6 +46,8 @@ defmodule Bean.Payout do
           failure_reason: String.t() | nil,
           initiated_at: DateTime.t(),
           completed_at: DateTime.t() | nil,
+          attempts: non_neg_integer(),
+          max_attempts: pos_integer(),
           metadata: map()
         }
 
@@ -57,6 +64,7 @@ defmodule Bean.Payout do
   ## Optional attrs
 
   - `:max_fee` — maximum fee (default 100)
+  - `:max_attempts` — retry limit (default 3)
   - `:reference_id`, `:reference_type` — tracking references
   - `:metadata` — arbitrary map
   """
@@ -74,30 +82,55 @@ defmodule Bean.Payout do
          reference_id: attrs[:reference_id],
          reference_type: attrs[:reference_type],
          initiated_at: attrs[:initiated_at],
+         max_attempts: attrs[:max_attempts] || 3,
          metadata: attrs[:metadata] || %{}
        }}
     end
   end
 
-  @doc "Transitions to `:in_flight`. Allowed from `:pending` or `:failed` (retry)."
-  @spec mark_in_flight(t()) :: {:ok, t()} | {:error, {:invalid_transition, state(), :in_flight}}
+  @doc """
+  Transitions to `:in_flight`. Allowed from `:pending` or `:failed` (retry).
+
+  When retrying from `:failed`, increments `attempts` and clears `failure_reason`
+  and `completed_at`. Rejects retry if `attempts >= max_attempts`.
+  """
+  @spec mark_in_flight(t()) :: {:ok, t()} | {:error, term()}
   def mark_in_flight(%__MODULE__{state: :pending} = payout) do
-    {:ok, %{payout | state: :in_flight}}
+    {:ok, %{payout | state: :in_flight, attempts: payout.attempts + 1}}
   end
 
   def mark_in_flight(%__MODULE__{state: :failed} = payout) do
-    {:ok, %{payout | state: :in_flight, failure_reason: nil}}
+    if payout.attempts >= payout.max_attempts do
+      {:error, :max_attempts_exceeded}
+    else
+      {:ok,
+       %{
+         payout
+         | state: :in_flight,
+           failure_reason: nil,
+           completed_at: nil,
+           attempts: payout.attempts + 1
+       }}
+    end
   end
 
   def mark_in_flight(%__MODULE__{state: state}) do
     {:error, {:invalid_transition, state, :in_flight}}
   end
 
-  @doc "Transitions to `:succeeded` with fee and completion time."
+  @doc """
+  Transitions to `:succeeded` with fee and completion time.
+
+  Validates that fee does not exceed `max_fee`.
+  """
   @spec mark_succeeded(t(), non_neg_integer(), DateTime.t()) ::
-          {:ok, t()} | {:error, {:invalid_transition, state(), :succeeded}}
+          {:ok, t()} | {:error, term()}
   def mark_succeeded(%__MODULE__{state: :in_flight} = payout, fee, completed_at) do
-    {:ok, %{payout | state: :succeeded, fee: fee, completed_at: completed_at}}
+    if fee > payout.max_fee do
+      {:error, :fee_exceeds_maximum}
+    else
+      {:ok, %{payout | state: :succeeded, fee: fee, completed_at: completed_at}}
+    end
   end
 
   def mark_succeeded(%__MODULE__{state: state}, _fee, _completed_at) do
@@ -126,9 +159,9 @@ defmodule Bean.Payout do
     {:error, {:invalid_transition, state, :credited}}
   end
 
-  @doc "Whether the payout can be retried (only from `:failed`)."
+  @doc "Whether the payout can be retried (only from `:failed` and under max attempts)."
   @spec retriable?(t()) :: boolean()
-  def retriable?(%__MODULE__{state: :failed}), do: true
+  def retriable?(%__MODULE__{state: :failed, attempts: a, max_attempts: m}), do: a < m
   def retriable?(%__MODULE__{}), do: false
 
   @doc "Whether the payout is in a terminal state."
@@ -146,6 +179,11 @@ defmodule Bean.Payout do
     if missing, do: {:error, :"#{missing}_required"}, else: :ok
   end
 
-  defp validate_amount(amount) when is_integer(amount) and amount > 0, do: :ok
+  defp validate_amount(amount) when is_integer(amount) and amount > 0 and amount <= @max_amount,
+    do: :ok
+
+  defp validate_amount(amount) when is_integer(amount) and amount > @max_amount,
+    do: {:error, :amount_exceeds_maximum}
+
   defp validate_amount(_), do: {:error, :invalid_amount}
 end

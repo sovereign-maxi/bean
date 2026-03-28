@@ -13,6 +13,9 @@ defmodule Bean.Ledger do
   Categories are caller-defined atoms — bean imposes no restrictions.
   """
 
+  # 21M BTC in sats
+  @max_amount 2_100_000_000_000_000
+
   defstruct balance: 0,
             entries: [],
             revenue_by_category: %{},
@@ -58,55 +61,17 @@ defmodule Bean.Ledger do
   - `:reference_type` — optional type of reference (e.g. `:trade`)
   - `:metadata` — optional map of additional data
   """
-  @spec record_revenue(t(), String.t(), atom(), pos_integer(), DateTime.t(), keyword()) :: t()
+  @spec record_revenue(t(), String.t(), atom(), pos_integer(), DateTime.t(), keyword()) ::
+          {:ok, t()} | {:error, term()}
   def record_revenue(%__MODULE__{} = ledger, id, category, amount, timestamp, opts \\ [])
       when is_integer(amount) and amount > 0 do
-    new_balance = ledger.balance + amount
-
-    entry = %{
-      id: id,
-      type: :revenue,
-      category: category,
-      amount: amount,
-      reference_id: Keyword.get(opts, :reference_id),
-      reference_type: Keyword.get(opts, :reference_type),
-      metadata: Keyword.get(opts, :metadata, %{}),
-      balance_after: new_balance,
-      timestamp: timestamp
-    }
-
-    %{
-      ledger
-      | balance: new_balance,
-        entries: [entry | ledger.entries],
-        revenue_by_category:
-          Map.update(ledger.revenue_by_category, category, amount, &(&1 + amount)),
-        total_revenue: ledger.total_revenue + amount,
-        entry_count: ledger.entry_count + 1
-    }
-  end
-
-  @doc """
-  Records an expense in the ledger. Fails if insufficient balance.
-
-  ## Options
-
-  - `:reference_id` — optional reference to source entity
-  - `:reference_type` — optional type of reference
-  - `:metadata` — optional map of additional data
-  """
-  @spec record_expense(t(), String.t(), atom(), pos_integer(), DateTime.t(), keyword()) ::
-          {:ok, t()} | {:error, :insufficient_balance}
-  def record_expense(%__MODULE__{} = ledger, id, category, amount, timestamp, opts \\ [])
-      when is_integer(amount) and amount > 0 do
-    if amount > ledger.balance do
-      {:error, :insufficient_balance}
-    else
-      new_balance = ledger.balance - amount
+    with :ok <- validate_amount_upper_bound(amount),
+         :ok <- validate_no_duplicate_id(ledger, id) do
+      new_balance = ledger.balance + amount
 
       entry = %{
         id: id,
-        type: :expense,
+        type: :revenue,
         category: category,
         amount: amount,
         reference_id: Keyword.get(opts, :reference_id),
@@ -121,11 +86,57 @@ defmodule Bean.Ledger do
          ledger
          | balance: new_balance,
            entries: [entry | ledger.entries],
-           expense_by_category:
-             Map.update(ledger.expense_by_category, category, amount, &(&1 + amount)),
-           total_expenses: ledger.total_expenses + amount,
+           revenue_by_category:
+             Map.update(ledger.revenue_by_category, category, amount, &(&1 + amount)),
+           total_revenue: ledger.total_revenue + amount,
            entry_count: ledger.entry_count + 1
        }}
+    end
+  end
+
+  @doc """
+  Records an expense in the ledger. Fails if insufficient balance.
+
+  ## Options
+
+  - `:reference_id` — optional reference to source entity
+  - `:reference_type` — optional type of reference
+  - `:metadata` — optional map of additional data
+  """
+  @spec record_expense(t(), String.t(), atom(), pos_integer(), DateTime.t(), keyword()) ::
+          {:ok, t()} | {:error, term()}
+  def record_expense(%__MODULE__{} = ledger, id, category, amount, timestamp, opts \\ [])
+      when is_integer(amount) and amount > 0 do
+    with :ok <- validate_amount_upper_bound(amount),
+         :ok <- validate_no_duplicate_id(ledger, id) do
+      if amount > ledger.balance do
+        {:error, :insufficient_balance}
+      else
+        new_balance = ledger.balance - amount
+
+        entry = %{
+          id: id,
+          type: :expense,
+          category: category,
+          amount: amount,
+          reference_id: Keyword.get(opts, :reference_id),
+          reference_type: Keyword.get(opts, :reference_type),
+          metadata: Keyword.get(opts, :metadata, %{}),
+          balance_after: new_balance,
+          timestamp: timestamp
+        }
+
+        {:ok,
+         %{
+           ledger
+           | balance: new_balance,
+             entries: [entry | ledger.entries],
+             expense_by_category:
+               Map.update(ledger.expense_by_category, category, amount, &(&1 + amount)),
+             total_expenses: ledger.total_expenses + amount,
+             entry_count: ledger.entry_count + 1
+         }}
+      end
     end
   end
 
@@ -176,43 +187,89 @@ defmodule Bean.Ledger do
   Rebuilds a ledger from a list of entries (oldest first).
 
   Useful for restoring state from a persisted log.
-  """
-  @spec rebuild([entry()]) :: t()
-  def rebuild(entries) when is_list(entries) do
-    Enum.reduce(entries, new(), fn entry, ledger ->
-      case entry.type do
-        :revenue ->
-          %{
-            ledger
-            | balance: ledger.balance + entry.amount,
-              entries: [entry | ledger.entries],
-              revenue_by_category:
-                Map.update(
-                  ledger.revenue_by_category,
-                  entry.category,
-                  entry.amount,
-                  &(&1 + entry.amount)
-                ),
-              total_revenue: ledger.total_revenue + entry.amount,
-              entry_count: ledger.entry_count + 1
-          }
 
-        :expense ->
-          %{
-            ledger
-            | balance: ledger.balance - entry.amount,
-              entries: [entry | ledger.entries],
-              expense_by_category:
-                Map.update(
-                  ledger.expense_by_category,
-                  entry.category,
-                  entry.amount,
-                  &(&1 + entry.amount)
-                ),
-              total_expenses: ledger.total_expenses + entry.amount,
-              entry_count: ledger.entry_count + 1
-          }
+  Validates that:
+  - balance never goes negative during rebuild
+  - each entry's `balance_after` matches the computed running total
+  - no duplicate entry IDs exist
+  """
+  @spec rebuild([entry()]) :: {:ok, t()} | {:error, term()}
+  def rebuild(entries) when is_list(entries) do
+    Enum.reduce_while(entries, {:ok, new(), MapSet.new()}, fn entry, {:ok, ledger, seen_ids} ->
+      case validate_and_apply_entry(ledger, entry, seen_ids) do
+        {:ok, new_ledger, new_seen_ids} -> {:cont, {:ok, new_ledger, new_seen_ids}}
+        {:error, _reason} = error -> {:halt, error}
       end
     end)
+    |> case do
+      {:ok, ledger, _seen_ids} -> {:ok, ledger}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp validate_and_apply_entry(ledger, entry, seen_ids) do
+    cond do
+      MapSet.member?(seen_ids, entry.id) ->
+        {:error, :duplicate_entry_id}
+
+      entry.type == :expense and entry.amount > ledger.balance ->
+        {:error, :negative_balance_during_rebuild}
+
+      true ->
+        new_ledger = apply_rebuild_entry(ledger, entry)
+
+        if new_ledger.balance == entry.balance_after do
+          {:ok, new_ledger, MapSet.put(seen_ids, entry.id)}
+        else
+          {:error, :balance_after_mismatch}
+        end
+    end
+  end
+
+  defp apply_rebuild_entry(ledger, entry) do
+    case entry.type do
+      :revenue ->
+        %{
+          ledger
+          | balance: ledger.balance + entry.amount,
+            entries: [entry | ledger.entries],
+            revenue_by_category:
+              Map.update(
+                ledger.revenue_by_category,
+                entry.category,
+                entry.amount,
+                &(&1 + entry.amount)
+              ),
+            total_revenue: ledger.total_revenue + entry.amount,
+            entry_count: ledger.entry_count + 1
+        }
+
+      :expense ->
+        %{
+          ledger
+          | balance: ledger.balance - entry.amount,
+            entries: [entry | ledger.entries],
+            expense_by_category:
+              Map.update(
+                ledger.expense_by_category,
+                entry.category,
+                entry.amount,
+                &(&1 + entry.amount)
+              ),
+            total_expenses: ledger.total_expenses + entry.amount,
+            entry_count: ledger.entry_count + 1
+        }
+    end
+  end
+
+  defp validate_amount_upper_bound(amount) when amount <= @max_amount, do: :ok
+  defp validate_amount_upper_bound(_amount), do: {:error, :amount_exceeds_maximum}
+
+  defp validate_no_duplicate_id(%__MODULE__{entries: entries}, id) do
+    if Enum.any?(entries, fn entry -> entry.id == id end) do
+      {:error, :duplicate_entry_id}
+    else
+      :ok
+    end
   end
 end

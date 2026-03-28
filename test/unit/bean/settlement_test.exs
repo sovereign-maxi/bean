@@ -50,39 +50,87 @@ defmodule Bean.SettlementTest do
       assert effect == :resume_trading
     end
 
-    test "settling stays settling" do
+    test "settling stays settling before post_settlement_start" do
       s = %{Settlement.new() | settlement_state: :settling}
       {new_s, effect} = Settlement.transition(s, 60)
       assert new_s.settlement_state == :settling
       assert effect == :no_change
     end
+
+    test "settling returns settlement_overdue when past settlement window" do
+      s = %{Settlement.new() | settlement_state: :settling}
+      {new_s, effect} = Settlement.transition(s, 5 * 60)
+      assert new_s.settlement_state == :settling
+      assert effect == :settlement_overdue
+    end
   end
 
   describe "mark_settling/1" do
-    test "sets state to settling" do
-      s = Settlement.new() |> Settlement.mark_settling()
-      assert s.settlement_state == :settling
+    test "sets state to settling from preparation" do
+      s = %{Settlement.new() | settlement_state: :preparation}
+      {:ok, settled} = Settlement.mark_settling(s)
+      assert settled.settlement_state == :settling
+    end
+
+    test "rejects from normal state" do
+      s = Settlement.new()
+
+      assert {:error, {:invalid_transition, :normal, :settling}} =
+               Settlement.mark_settling(s)
+    end
+
+    test "rejects from settling state" do
+      s = %{Settlement.new() | settlement_state: :settling}
+
+      assert {:error, {:invalid_transition, :settling, :settling}} =
+               Settlement.mark_settling(s)
     end
   end
 
   describe "mark_post_settlement/2" do
-    test "sets state and stats" do
+    test "sets state and stats from settling" do
       stats = %{positions: 42}
-      s = Settlement.new() |> Settlement.mark_post_settlement(stats)
-      assert s.settlement_state == :post_settlement
-      assert s.stats == stats
+      s = %{Settlement.new() | settlement_state: :settling}
+      {:ok, post} = Settlement.mark_post_settlement(s, stats)
+      assert post.settlement_state == :post_settlement
+      assert post.stats == stats
+    end
+
+    test "rejects from normal state" do
+      assert {:error, {:invalid_transition, :normal, :post_settlement}} =
+               Settlement.mark_post_settlement(Settlement.new(), %{})
+    end
+
+    test "rejects from preparation state" do
+      s = %{Settlement.new() | settlement_state: :preparation}
+
+      assert {:error, {:invalid_transition, :preparation, :post_settlement}} =
+               Settlement.mark_post_settlement(s, %{})
     end
   end
 
   describe "mark_normal/2" do
-    test "resets to normal with next settlement" do
+    test "resets to normal with next settlement from post_settlement" do
       next = ~U[2025-01-17 00:00:00Z]
       current = ~U[2025-01-16 00:00:00Z]
 
-      s = Settlement.new(next_settlement: current) |> Settlement.mark_normal(next)
-      assert s.settlement_state == :normal
-      assert s.next_settlement == next
-      assert s.last_settlement == current
+      s = %{Settlement.new(next_settlement: current) | settlement_state: :post_settlement}
+      {:ok, normal} = Settlement.mark_normal(s, next)
+      assert normal.settlement_state == :normal
+      assert normal.next_settlement == next
+      assert normal.last_settlement == current
+    end
+
+    test "rejects from normal state" do
+      assert {:error, {:invalid_transition, :normal, :normal}} =
+               Settlement.mark_normal(Settlement.new(), ~U[2025-01-17 00:00:00Z])
+    end
+
+    test "rejects from settling state" do
+      s = %{Settlement.new() | settlement_state: :settling}
+
+      assert {:error, {:invalid_transition, :settling, :normal}} =
+               Settlement.mark_normal(s, ~U[2025-01-17 00:00:00Z])
     end
   end
 

@@ -41,6 +41,16 @@ defmodule Bean.WithdrawalTest do
       assert {:error, :invalid_amount} =
                Withdrawal.new(%{id: "x", account_id: "a", amount: 0, created_at: @now})
     end
+
+    test "rejects amount exceeding maximum" do
+      assert {:error, :amount_exceeds_maximum} =
+               Withdrawal.new(%{
+                 id: "x",
+                 account_id: "a",
+                 amount: 2_100_000_000_000_001,
+                 created_at: @now
+               })
+    end
   end
 
   describe "mark_sending/1" do
@@ -65,6 +75,14 @@ defmodule Bean.WithdrawalTest do
 
       assert {:error, {:invalid_transition, :succeeded, :sending}} =
                Withdrawal.mark_sending(succeeded)
+    end
+
+    test "rejects retry when max attempts exceeded" do
+      w = new_withdrawal(%{max_attempts: 1})
+      {:ok, sending} = Withdrawal.mark_sending(w)
+      {:ok, failed} = Withdrawal.mark_failed(sending, "err", @later)
+
+      assert {:error, :max_attempts_exceeded} = Withdrawal.mark_sending(failed)
     end
   end
 
