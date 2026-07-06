@@ -394,7 +394,7 @@ mix credo --strict
 ```elixir
 defp deps do
   [
-    {:decimal, "~> 2.1"}
+    {:decimal, "~> 3.0"}
   ]
 end
 ```
