@@ -2,6 +2,8 @@
 
 Stateless platform accounting library: house ledger, payment state machines, withdrawal lifecycle, and daily settlement coordination.
 
+Source: [github.com/sovereign-maxi/bean](https://github.com/sovereign-maxi/bean)
+
 ## Installation
 
 Add `bean` to your dependencies in `mix.exs`:
@@ -66,8 +68,8 @@ alias Bean.Ledger
 
 # Create and accumulate revenue
 ledger = Ledger.new()
-ledger = Ledger.record_revenue(ledger, "e1", :trading_fee, 1_000, DateTime.utc_now())
-ledger = Ledger.record_revenue(ledger, "e2", :liquidation_fee, 500, DateTime.utc_now())
+{:ok, ledger} = Ledger.record_revenue(ledger, "e1", :trading_fee, 1_000, DateTime.utc_now())
+{:ok, ledger} = Ledger.record_revenue(ledger, "e2", :liquidation_fee, 500, DateTime.utc_now())
 
 Ledger.balance(ledger)
 # => 1_500
@@ -87,7 +89,7 @@ Ledger.balance(ledger)
 {:error, :insufficient_balance} = Ledger.record_expense(ledger, "e4", :withdrawal, 99_999, DateTime.utc_now())
 
 # Optional metadata on entries
-ledger = Ledger.record_revenue(ledger, "e5", :trading_fee, 100, DateTime.utc_now(),
+{:ok, ledger} = Ledger.record_revenue(ledger, "e5", :trading_fee, 100, DateTime.utc_now(),
   reference_id: "trade_42",
   reference_type: :trade,
   metadata: %{side: :long}
@@ -95,7 +97,7 @@ ledger = Ledger.record_revenue(ledger, "e5", :trading_fee, 100, DateTime.utc_now
 
 # Stats summary
 Ledger.stats(ledger)
-# => %{balance: 1_400, total_revenue: 2_100, total_expenses: 200,
+# => %{balance: 1_400, total_revenue: 1_600, total_expenses: 200,
 #       revenue_by_category: %{trading_fee: 1_100, liquidation_fee: 500},
 #       expense_by_category: %{operator_withdrawal: 200}, entry_count: 4}
 
@@ -125,6 +127,8 @@ alias Bean.Invoice
 # Mark as paid
 {:ok, paid} = Invoice.mark_paid(inv, DateTime.utc_now())
 # => %Invoice{state: :paid, paid_at: ~U[...]}
+# NOTE: refuses with {:error, :invoice_expired} if paid_at is past expires_at —
+# late payments never auto-credit through the state machine.
 
 # Or expire
 {:ok, expired} = Invoice.expire(inv)
@@ -401,4 +405,4 @@ end
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

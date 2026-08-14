@@ -63,6 +63,36 @@ defmodule Bean.SettlementTest do
       assert new_s.settlement_state == :settling
       assert effect == :settlement_overdue
     end
+
+    test "preparation at noon surfaces overdue, NOT begin_settlement" do
+      # Crash/restart into :preparation mid-day must not start a mid-day
+      # settlement.
+      s = %{Settlement.new() | settlement_state: :preparation}
+      {new_s, effect} = Settlement.transition(s, 12 * 3_600)
+      assert new_s.settlement_state == :preparation
+      assert effect == :settlement_overdue
+    end
+
+    test "preparation at 00:03 still begins (inside window)" do
+      s = %{Settlement.new() | settlement_state: :preparation}
+      {new_s, effect} = Settlement.transition(s, 3 * 60)
+      assert new_s.settlement_state == :settling
+      assert effect == :begin_settlement
+    end
+
+    test "post_settlement late in the day resumes immediately (no 9-minute park)" do
+      s = %{Settlement.new() | settlement_state: :post_settlement}
+      {new_s, effect} = Settlement.transition(s, 23 * 3_600 + 56 * 60)
+      assert new_s.settlement_state == :normal
+      assert effect == :resume_trading
+    end
+
+    test "post_settlement before 00:05 does not resume early" do
+      s = %{Settlement.new() | settlement_state: :post_settlement}
+      {new_s, effect} = Settlement.transition(s, 3 * 60)
+      assert new_s.settlement_state == :post_settlement
+      assert effect == :no_change
+    end
   end
 
   describe "mark_settling/1" do
@@ -164,6 +194,25 @@ defmodule Bean.SettlementTest do
     test "midnight is 0" do
       dt = ~U[2025-01-15 00:00:00Z]
       assert Settlement.seconds_since_midnight(dt) == 0
+    end
+
+    test "normalises non-UTC DateTimes instead of crashing" do
+      # 2025-01-15 18:55:30 at +05:00 == 13:55:30 UTC. Fixed-offset struct
+      # avoids needing a tz database.
+      dt = %DateTime{
+        year: 2025,
+        month: 1,
+        day: 15,
+        hour: 18,
+        minute: 55,
+        second: 30,
+        utc_offset: 5 * 3600,
+        std_offset: 0,
+        zone_abbr: "+05",
+        time_zone: "+05:00"
+      }
+
+      assert Settlement.seconds_since_midnight(dt) == 13 * 3600 + 55 * 60 + 30
     end
   end
 

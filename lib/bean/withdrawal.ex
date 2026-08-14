@@ -141,7 +141,9 @@ defmodule Bean.Withdrawal do
   @doc "Returns retry delay in milliseconds based on current attempt count."
   @spec retry_delay(t()) :: pos_integer()
   def retry_delay(%__MODULE__{attempts: attempts}) do
-    Enum.at(@retry_delays, attempts - 1, List.last(@retry_delays))
+    # attempts may be 0 (never attempted) — clamp to the first delay rather
+    # than letting a negative index silently pick the LAST delay.
+    Enum.at(@retry_delays, max(attempts - 1, 0), List.last(@retry_delays))
   end
 
   @doc "Whether the withdrawal is in a terminal state."

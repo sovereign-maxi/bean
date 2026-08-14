@@ -240,5 +240,25 @@ defmodule Bean.LedgerTest do
 
       assert {:error, :duplicate_entry_id} = Ledger.rebuild(entries)
     end
+
+    test "rebuild populates the id index so post-rebuild writes stay protected" do
+      entries = [
+        %{
+          id: "e1",
+          type: :revenue,
+          category: :trading_fee,
+          amount: 500,
+          balance_after: 500,
+          timestamp: @now
+        }
+      ]
+
+      {:ok, ledger} = Ledger.rebuild(entries)
+
+      # The duplicate check must work against REBUILT history, not just
+      # entries written since boot.
+      assert {:error, :duplicate_entry_id} =
+               Ledger.record_revenue(ledger, "e1", :trading_fee, 100, @later)
+    end
   end
 end

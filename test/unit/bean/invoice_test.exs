@@ -105,6 +105,19 @@ defmodule Bean.InvoiceTest do
 
       assert {:error, {:invalid_transition, :paid, :paid}} = Invoice.mark_paid(paid, @now)
     end
+
+    test "refuses payment after expiry" do
+      invoice = new_invoice()
+      past_expiry = ~U[2025-01-15 13:00:01Z]
+
+      assert {:error, :invoice_expired} = Invoice.mark_paid(invoice, past_expiry)
+    end
+
+    test "accepts payment exactly at the deadline" do
+      invoice = new_invoice()
+      {:ok, paid} = Invoice.mark_paid(invoice, @expires)
+      assert paid.state == :paid
+    end
   end
 
   describe "expire/1" do

@@ -5,6 +5,13 @@ defmodule Bean.Ledger do
   Append-only ledger tracking platform revenue and expenses. Pure functions —
   caller provides IDs, timestamps, and manages persistence.
 
+  Duplicate-ID checks run against a `MapSet` index kept alongside the entry
+  list, so writes stay O(1) regardless of ledger size. The `entries` list
+  itself grows unbounded in memory — long-running consumers should persist
+  entries externally and periodically roll forward from a checkpoint balance
+  (or `rebuild/1` from a bounded window) rather than holding full history in
+  the process forever.
+
   ## Entry Types
 
   - `:revenue` — fees collected, liquidation proceeds, etc.
@@ -18,6 +25,7 @@ defmodule Bean.Ledger do
 
   defstruct balance: 0,
             entries: [],
+            ids: nil,
             revenue_by_category: %{},
             expense_by_category: %{},
             total_revenue: 0,
@@ -41,6 +49,7 @@ defmodule Bean.Ledger do
   @type t :: %__MODULE__{
           balance: non_neg_integer(),
           entries: [entry()],
+          ids: MapSet.t(String.t()),
           revenue_by_category: %{atom() => non_neg_integer()},
           expense_by_category: %{atom() => non_neg_integer()},
           total_revenue: non_neg_integer(),
@@ -50,7 +59,7 @@ defmodule Bean.Ledger do
 
   @doc "Creates a new empty ledger."
   @spec new() :: t()
-  def new, do: %__MODULE__{}
+  def new, do: %__MODULE__{ids: MapSet.new()}
 
   @doc """
   Records revenue in the ledger.
@@ -86,6 +95,7 @@ defmodule Bean.Ledger do
          ledger
          | balance: new_balance,
            entries: [entry | ledger.entries],
+           ids: MapSet.put(ledger.ids, id),
            revenue_by_category:
              Map.update(ledger.revenue_by_category, category, amount, &(&1 + amount)),
            total_revenue: ledger.total_revenue + amount,
@@ -131,6 +141,7 @@ defmodule Bean.Ledger do
            ledger
            | balance: new_balance,
              entries: [entry | ledger.entries],
+             ids: MapSet.put(ledger.ids, id),
              expense_by_category:
                Map.update(ledger.expense_by_category, category, amount, &(&1 + amount)),
              total_expenses: ledger.total_expenses + amount,
@@ -202,7 +213,7 @@ defmodule Bean.Ledger do
       end
     end)
     |> case do
-      {:ok, ledger, _seen_ids} -> {:ok, ledger}
+      {:ok, ledger, seen_ids} -> {:ok, %{ledger | ids: seen_ids}}
       {:error, _reason} = error -> error
     end
   end
@@ -265,8 +276,8 @@ defmodule Bean.Ledger do
   defp validate_amount_upper_bound(amount) when amount <= @max_amount, do: :ok
   defp validate_amount_upper_bound(_amount), do: {:error, :amount_exceeds_maximum}
 
-  defp validate_no_duplicate_id(%__MODULE__{entries: entries}, id) do
-    if Enum.any?(entries, fn entry -> entry.id == id end) do
+  defp validate_no_duplicate_id(%__MODULE__{ids: ids}, id) do
+    if MapSet.member?(ids, id) do
       {:error, :duplicate_entry_id}
     else
       :ok

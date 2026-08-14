@@ -70,13 +70,22 @@ defmodule Bean.Settlement do
       {:normal, s} when s >= @prep_time ->
         {%{state | settlement_state: :preparation}, :enter_preparation}
 
-      {:preparation, s} when s < @prep_time ->
+      # Begin settlement only inside the midnight window. A consumer that
+      # restarts into :preparation at, say, noon must NOT begin settlement
+      # mid-day — that path surfaces as :settlement_overdue instead.
+      {:preparation, s} when s < @post_settlement_start ->
         {%{state | settlement_state: :settling}, :begin_settlement}
+
+      {:preparation, s} when s >= @post_settlement_start and s < @prep_time ->
+        {state, :settlement_overdue}
 
       {:settling, s} when s >= @post_settlement_start and s < @prep_time ->
         {state, :settlement_overdue}
 
-      {:post_settlement, s} when s >= @post_settlement_start and s < @prep_time ->
+      # Resume whenever the window has fully passed — including a late
+      # finish between 23:55 and midnight, which must not park trading
+      # until the next 00:05.
+      {:post_settlement, s} when s >= @post_settlement_start ->
         {%{state | settlement_state: :normal}, :resume_trading}
 
       _ ->
@@ -140,15 +149,14 @@ defmodule Bean.Settlement do
   def trading_allowed?(%__MODULE__{}), do: false
 
   @doc """
-  Converts a DateTime to seconds since midnight.
+  Converts a DateTime to seconds since midnight UTC.
 
-  Note: this function expects UTC DateTimes. Non-UTC DateTimes will produce
-  incorrect results for settlement window calculations.
+  Zone-safe: computed from the absolute Unix timestamp, so non-UTC
+  DateTimes are normalised rather than crashing or mis-computing.
   """
   @spec seconds_since_midnight(DateTime.t()) :: non_neg_integer()
-  def seconds_since_midnight(%DateTime{utc_offset: 0} = dt) do
-    time = DateTime.to_time(dt)
-    time.hour * 3_600 + time.minute * 60 + time.second
+  def seconds_since_midnight(%DateTime{} = dt) do
+    dt |> DateTime.to_unix(:second) |> Integer.mod(86_400)
   end
 
   # --- Checkpoint ---

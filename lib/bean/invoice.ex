@@ -75,10 +75,21 @@ defmodule Bean.Invoice do
     end
   end
 
-  @doc "Transitions invoice to `:paid`."
-  @spec mark_paid(t(), DateTime.t()) :: {:ok, t()} | {:error, {:invalid_transition, state(), :paid}}
-  def mark_paid(%__MODULE__{state: :pending} = invoice, paid_at) do
-    {:ok, %{invoice | state: :paid, paid_at: paid_at}}
+  @doc """
+  Transitions invoice to `:paid`.
+
+  Refuses when `paid_at` is past `expires_at` — a payment landing after
+  expiry must NOT auto-credit through the state machine; the consuming
+  app decides how to handle late payments (refund path, manual review).
+  Payment exactly at the deadline is accepted.
+  """
+  @spec mark_paid(t(), DateTime.t()) :: {:ok, t()} | {:error, term()}
+  def mark_paid(%__MODULE__{state: :pending, expires_at: expires_at} = invoice, paid_at) do
+    if DateTime.compare(paid_at, expires_at) == :gt do
+      {:error, :invoice_expired}
+    else
+      {:ok, %{invoice | state: :paid, paid_at: paid_at}}
+    end
   end
 
   def mark_paid(%__MODULE__{state: state}, _paid_at) do

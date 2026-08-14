@@ -175,6 +175,14 @@ defmodule Bean.WithdrawalTest do
 
       assert Withdrawal.retry_delay(s4) == 10_000
     end
+
+    test "zero attempts returns the first delay, not the last" do
+      # Regression: attempts=0 indexed -1 into the list and picked the
+      # last (10s) delay. A fresh withdrawal should quote the first.
+      w = new_withdrawal()
+      assert w.attempts == 0
+      assert Withdrawal.retry_delay(w) == 1_000
+    end
   end
 
   describe "terminal?/1" do
